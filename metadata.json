@@ -1,0 +1,6 @@
+{
+  "name": "My Days",
+  "description": "A calendar reminder, phone alarm, and checklist app with gentle to-do notifications and cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

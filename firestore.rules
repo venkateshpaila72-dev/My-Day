@@ -1,0 +1,226 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDateString(value) {
+      return value is string && value.size() == 10 && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeString(value) {
+      return value is string && value.size() == 5 && value.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidReminder(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             isValidDateString(data.date) &&
+             isValidTimeString(data.time) &&
+             data.notes is string && data.notes.size() <= 500 &&
+             data.category is string && data.category in ['WORK', 'PERSONAL', 'HEALTH', 'ERRANDS'] &&
+             data.notificationEnabled is bool &&
+             data.completed is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAlarm(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.label is string && data.label.size() <= 80 &&
+             data.hour is int && data.hour >= 0 && data.hour <= 23 &&
+             data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+             data.repeatDays is list && data.repeatDays.size() <= 7 &&
+             (data.repeatDays.size() == 0 || (data.repeatDays[0] is int && data.repeatDays[0] >= 1 && data.repeatDays[0] <= 7)) &&
+             data.active is bool &&
+             data.gentleChime is bool &&
+             data.vibrate is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChecklistItem(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.priority is string && data.priority in ['LOW', 'NORMAL', 'HIGH'] &&
+             (!('dueDate' in data) || isValidDateString(data.dueDate)) &&
+             (!('reminderTime' in data) || isValidTimeString(data.reminderTime)) &&
+             (!('notifyTenMinBefore' in data) || data.notifyTenMinBefore is bool) &&
+             (!('alarmEnabled' in data) || data.alarmEnabled is bool) &&
+             data.completed is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBirthday(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 100 &&
+             data.birthMonth is int && data.birthMonth >= 1 && data.birthMonth <= 12 &&
+             data.birthDay is int && data.birthDay >= 1 && data.birthDay <= 31 &&
+             (!('birthYear' in data) || (data.birthYear is int && data.birthYear >= 1900 && data.birthYear <= 2100)) &&
+             data.relationship is string && data.relationship.size() <= 60 &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.notifyHour is int && data.notifyHour >= 0 && data.notifyHour <= 23 &&
+             data.notifyMinute is int && data.notifyMinute >= 0 && data.notifyMinute <= 59 &&
+             data.notifyTwoDaysBefore is bool &&
+             data.notifyOnDay is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/reminders/{reminderId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(reminderId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(reminderId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'date', 'time', 'notes',
+                         'category', 'notificationEnabled', 'completed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'date', 'time', 'notes',
+                         'category', 'notificationEnabled', 'completed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidReminder(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(reminderId) &&
+                       isValidReminder(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'date', 'time', 'notes', 'category',
+                         'notificationEnabled', 'completed', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(reminderId);
+    }
+
+    match /users/{userId}/alarms/{alarmId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(alarmId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(alarmId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'label', 'hour', 'minute', 'repeatDays',
+                         'active', 'gentleChime', 'vibrate',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'label', 'hour', 'minute', 'repeatDays',
+                         'active', 'gentleChime', 'vibrate',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAlarm(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(alarmId) &&
+                       isValidAlarm(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'label', 'hour', 'minute', 'repeatDays',
+                         'active', 'gentleChime', 'vibrate', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(alarmId);
+    }
+
+    match /users/{userId}/checklist/{itemId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(itemId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'priority', 'completed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'priority', 'dueDate',
+                         'reminderTime', 'notifyTenMinBefore', 'alarmEnabled',
+                         'completed', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidChecklistItem(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       isValidChecklistItem(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'priority', 'dueDate', 'reminderTime',
+                         'notifyTenMinBefore', 'alarmEnabled',
+                         'completed', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/birthdays/{birthdayId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(birthdayId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(birthdayId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'personName', 'birthMonth', 'birthDay',
+                         'relationship', 'notes', 'notifyHour', 'notifyMinute',
+                         'notifyTwoDaysBefore', 'notifyOnDay',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'personName', 'birthMonth', 'birthDay',
+                         'birthYear', 'relationship', 'notes',
+                         'notifyHour', 'notifyMinute',
+                         'notifyTwoDaysBefore', 'notifyOnDay',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidBirthday(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(birthdayId) &&
+                       isValidBirthday(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'personName', 'birthMonth', 'birthDay', 'birthYear',
+                         'relationship', 'notes', 'notifyHour', 'notifyMinute',
+                         'notifyTwoDaysBefore', 'notifyOnDay', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(birthdayId);
+    }
+  }
+}
