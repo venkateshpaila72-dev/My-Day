@@ -104,7 +104,9 @@ fun ChecklistScreen(
     var targetDate by remember { mutableStateOf<String?>(todayIso) }
     var showTargetDatePicker by remember { mutableStateOf(false) }
 
-    val allItems = (checklistState as? UiState.Success)?.data.orEmpty()
+    val allItems = remember(checklistState) {
+        (checklistState as? UiState.Success)?.data.orEmpty().filter { !it.dailyTask }
+    }
     val doneCount = allItems.count { it.completed }
     val totalCount = allItems.size
 
@@ -728,7 +730,8 @@ private fun ChecklistCard(
                             }
                         }
 
-                        if (item.notifyTenMinBefore) {
+                        val leadMin = item.notifyMinutesBefore.toInt().coerceIn(0, 1440)
+                        if (item.notifyTenMinBefore && leadMin > 0) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -740,7 +743,7 @@ private fun ChecklistCard(
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = "-10m",
+                                    text = DateHelpers.formatLeadTime(leadMin, compact = true),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.secondary
                                 )

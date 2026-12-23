@@ -37,8 +37,16 @@ enum class ChecklistFilter(val label: String) {
 class MyDaysViewModel(
     private val repository: MyDaysRepository,
     private val currentUserId: String,
-    private val alarmScheduler: AlarmScheduler
+    private val alarmScheduler: AlarmScheduler,
+    private val displayName: String = "",
+    private val email: String = ""
 ) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfile(currentUserId, displayName, email)
+        }
+    }
 
     private val _selectedDate = MutableStateFlow(DateHelpers.todayIso())
     val selectedDate: StateFlow<String> = _selectedDate.asStateFlow()
@@ -147,6 +155,7 @@ class MyDaysViewModel(
         notes: String,
         category: ReminderCategory,
         notificationEnabled: Boolean,
+        notifyMinutesBefore: Int = 10,
         completed: Boolean = false
     ) {
         viewModelScope.launch {
@@ -159,6 +168,7 @@ class MyDaysViewModel(
                 notes = notes,
                 category = category,
                 notificationEnabled = notificationEnabled,
+                notifyMinutesBefore = notifyMinutesBefore,
                 completed = completed
             ).onFailure {
                 _messages.tryEmit(it.message ?: "Couldn't save reminder.")
@@ -193,7 +203,8 @@ class MyDaysViewModel(
         repeatDays: List<Int>,
         active: Boolean,
         gentleChime: Boolean,
-        vibrate: Boolean
+        vibrate: Boolean,
+        notifyMinutesBefore: Int = 10
     ) {
         viewModelScope.launch {
             repository.saveAlarm(
@@ -205,7 +216,8 @@ class MyDaysViewModel(
                 repeatDays = repeatDays,
                 active = active,
                 gentleChime = gentleChime,
-                vibrate = vibrate
+                vibrate = vibrate,
+                notifyMinutesBefore = notifyMinutesBefore
             ).onSuccess {
                 _messages.tryEmit(if (existingId == null) "Alarm set" else "Alarm updated")
             }.onFailure {
@@ -237,6 +249,10 @@ class MyDaysViewModel(
         dueDate: String?,
         reminderTime: String?,
         notifyTenMinBefore: Boolean = true,
+        notifyMinutesBefore: Int = 10,
+        dailyTask: Boolean = false,
+        pausedDate: String? = null,
+        lastCompletedDate: String? = null,
         alarmEnabled: Boolean = false,
         completed: Boolean = false
     ) {
@@ -249,16 +265,23 @@ class MyDaysViewModel(
                 dueDate = dueDate,
                 reminderTime = reminderTime,
                 notifyTenMinBefore = notifyTenMinBefore,
+                notifyMinutesBefore = notifyMinutesBefore,
+                dailyTask = dailyTask,
+                pausedDate = pausedDate,
+                lastCompletedDate = lastCompletedDate,
                 alarmEnabled = alarmEnabled,
                 completed = completed
             ).onSuccess {
+                val leadText = if (notifyMinutesBefore > 0) DateHelpers.formatLeadTime(notifyMinutesBefore) else null
+                val prefix = if (dailyTask) "Daily task saved" else "Saved"
                 val msg = when {
-                    reminderTime != null && alarmEnabled && notifyTenMinBefore ->
-                        "Saved · alert 10m before & alarm at ${DateHelpers.formatTime12(reminderTime)}"
+                    reminderTime != null && alarmEnabled && notifyTenMinBefore && leadText != null ->
+                        "$prefix · $leadText & alarm at ${DateHelpers.formatTime12(reminderTime)}"
                     reminderTime != null && alarmEnabled ->
-                        "Saved · alarm set for ${DateHelpers.formatTime12(reminderTime)}"
+                        "$prefix · alarm at ${DateHelpers.formatTime12(reminderTime)}"
                     reminderTime != null ->
-                        "Saved · reminder at ${DateHelpers.formatTime12(reminderTime)}"
+                        "$prefix · alert at ${DateHelpers.formatTime12(reminderTime)}"
+                    dailyTask -> if (existingId == null) "Daily task added" else "Daily task updated"
                     existingId == null -> "Task added"
                     else -> "Task updated"
                 }
@@ -270,9 +293,36 @@ class MyDaysViewModel(
     }
 
     fun toggleChecklistCompleted(item: ChecklistItem) {
+        val todayIso = DateHelpers.todayIso()
         viewModelScope.launch {
-            repository.toggleChecklistCompleted(currentUserId, item.id, !item.completed)
-                .onFailure { _messages.tryEmit(it.message ?: "Couldn't update task.") }
+            if (item.dailyTask) {
+                val newDate = if (item.lastCompletedDate == todayIso) null else todayIso
+                repository.markDailyTaskCompletedDate(currentUserId, item.id, newDate)
+                    .onFailure { _messages.tryEmit(it.message ?: "Couldn't update daily task.") }
+            } else {
+                repository.toggleChecklistCompleted(currentUserId, item.id, !item.completed)
+                    .onFailure { _messages.tryEmit(it.message ?: "Couldn't update task.") }
+            }
+        }
+    }
+
+    fun toggleDailyPausedToday(item: ChecklistItem) {
+        if (!item.dailyTask) return
+        val todayIso = DateHelpers.todayIso()
+        val pausing = item.pausedDate != todayIso
+        viewModelScope.launch {
+            repository.setDailyTaskPausedDate(
+                userId = currentUserId,
+                itemId = item.id,
+                pausedDate = if (pausing) todayIso else null
+            ).onSuccess {
+                _messages.tryEmit(
+                    if (pausing) "Alarm stopped for today · resumes tomorrow"
+                    else "Daily alarm resumed for today"
+                )
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Couldn't update daily task.")
+            }
         }
     }
 
@@ -296,6 +346,7 @@ class MyDaysViewModel(
         notifyHour: Int,
         notifyMinute: Int,
         notifyTwoDaysBefore: Boolean,
+        notifyDaysBefore: Int = 2,
         notifyOnDay: Boolean
     ) {
         viewModelScope.launch {
@@ -311,6 +362,7 @@ class MyDaysViewModel(
                 notifyHour = notifyHour,
                 notifyMinute = notifyMinute,
                 notifyTwoDaysBefore = notifyTwoDaysBefore,
+                notifyDaysBefore = notifyDaysBefore,
                 notifyOnDay = notifyOnDay
             ).onSuccess {
                 val notifyText = DateHelpers.formatTime12(notifyHour, notifyMinute)

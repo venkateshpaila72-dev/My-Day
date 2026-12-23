@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AlarmOff
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.DateHelpers
@@ -68,6 +70,11 @@ class AlarmRingingActivity : ComponentActivity() {
         val title = intent.getStringExtra(NotificationConstants.EXTRA_TITLE) ?: "My Days Alarm"
         val body = intent.getStringExtra(NotificationConstants.EXTRA_BODY) ?: "Time for your scheduled task."
         val notifId = intent.getIntExtra(NotificationConstants.EXTRA_NOTIF_ID, 7001)
+        val taskType = intent.getStringExtra(NotificationConstants.EXTRA_TASK_TYPE)
+        val itemId = intent.getStringExtra(NotificationConstants.EXTRA_ITEM_ID)
+        val userId = intent.getStringExtra(NotificationConstants.EXTRA_USER_ID)
+        val isDaily = intent.getBooleanExtra(NotificationConstants.EXTRA_IS_DAILY, false)
+        val hasLinkedTask = !taskType.isNullOrBlank() && !itemId.isNullOrBlank()
         val now = Calendar.getInstance()
         val timeDisplay = DateHelpers.formatTime12(now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE))
 
@@ -153,7 +160,50 @@ class AlarmRingingActivity : ComponentActivity() {
                             textAlign = TextAlign.Center
                         )
 
-                        Spacer(modifier = Modifier.height(28.dp))
+                        if (hasLinkedTask) {
+                            Text(
+                                text = if (isDaily) {
+                                    "Snooze or Stop keeps today's daily task open. It resets tomorrow."
+                                } else {
+                                    "Snooze or Stop keeps this task open until you mark it complete."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(24.dp))
+
+                        if (hasLinkedTask) {
+                            Button(
+                                onClick = {
+                                    AlarmSoundPlayer.stop()
+                                    getSystemService(NotificationManager::class.java)?.cancel(notifId)
+                                    TaskCompletionHelper.markCompletedAsync(
+                                        context = applicationContext,
+                                        userId = userId,
+                                        taskType = taskType,
+                                        itemId = itemId,
+                                        isDaily = isDaily
+                                    )
+                                    finish()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(58.dp)
+                                    .testTag("alarm_complete_button")
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (isDaily) "Done for Today" else "Done · Mark Complete")
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -163,36 +213,65 @@ class AlarmRingingActivity : ComponentActivity() {
                                 onClick = {
                                     AlarmSoundPlayer.stop()
                                     getSystemService(NotificationManager::class.java)?.cancel(notifId)
-                                    AlarmScheduler(applicationContext).scheduleSnooze(title, body, notifId)
+                                    AlarmScheduler(applicationContext).scheduleSnooze(
+                                        title = title,
+                                        body = body,
+                                        baseNotifId = notifId,
+                                        taskType = taskType,
+                                        itemId = itemId,
+                                        userId = userId,
+                                        isDaily = isDaily
+                                    )
                                     finish()
                                 },
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(56.dp)
+                                    .testTag("alarm_snooze_button")
                             ) {
                                 Icon(Icons.Rounded.Snooze, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Snooze 5m")
                             }
 
-                            Button(
-                                onClick = {
-                                    AlarmSoundPlayer.stop()
-                                    getSystemService(NotificationManager::class.java)?.cancel(notifId)
-                                    finish()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                ),
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(56.dp)
-                            ) {
-                                Icon(Icons.Rounded.AlarmOff, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Stop")
+                            if (hasLinkedTask) {
+                                OutlinedButton(
+                                    onClick = {
+                                        AlarmSoundPlayer.stop()
+                                        getSystemService(NotificationManager::class.java)?.cancel(notifId)
+                                        finish()
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp)
+                                        .testTag("alarm_stop_button")
+                                ) {
+                                    Icon(Icons.Rounded.AlarmOff, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Stop")
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        AlarmSoundPlayer.stop()
+                                        getSystemService(NotificationManager::class.java)?.cancel(notifId)
+                                        finish()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp)
+                                        .testTag("alarm_stop_button")
+                                ) {
+                                    Icon(Icons.Rounded.AlarmOff, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Stop")
+                                }
                             }
                         }
                     }

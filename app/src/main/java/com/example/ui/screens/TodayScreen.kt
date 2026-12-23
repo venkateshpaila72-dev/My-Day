@@ -800,16 +800,29 @@ private fun ReminderCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Icon(
-                        imageVector = if (reminder.notificationEnabled) {
-                            Icons.Rounded.NotificationsActive
-                        } else {
-                            Icons.Rounded.NotificationsNone
-                        },
-                        contentDescription = if (reminder.notificationEnabled) "Notification on" else "Muted",
-                        tint = if (reminder.notificationEnabled) accent else MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    val leadMin = reminder.notifyMinutesBefore.toInt().coerceIn(0, 1440)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (reminder.notificationEnabled) {
+                                Icons.Rounded.NotificationsActive
+                            } else {
+                                Icons.Rounded.NotificationsNone
+                            },
+                            contentDescription = if (reminder.notificationEnabled) "Notification on" else "Muted",
+                            tint = if (reminder.notificationEnabled) accent else MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        if (reminder.notificationEnabled && leadMin > 0) {
+                            Text(
+                                text = DateHelpers.formatLeadTime(leadMin, compact = true),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent
+                            )
+                        }
+                    }
                 }
             }
 

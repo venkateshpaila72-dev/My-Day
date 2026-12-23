@@ -35,6 +35,10 @@ service cloud.firestore {
       return value is string && value.size() == 5 && value.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
     }
 
+    function isValidLeadMinutes(value) {
+      return value is int && value >= 0 && value <= 1440;
+    }
+
     function isValidReminder(data, userId) {
       return data.userId is string &&
              data.userId == userId &&
@@ -44,6 +48,7 @@ service cloud.firestore {
              data.notes is string && data.notes.size() <= 500 &&
              data.category is string && data.category in ['WORK', 'PERSONAL', 'HEALTH', 'ERRANDS'] &&
              data.notificationEnabled is bool &&
+             (!('notifyMinutesBefore' in data) || isValidLeadMinutes(data.notifyMinutesBefore)) &&
              data.completed is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -60,6 +65,7 @@ service cloud.firestore {
              data.active is bool &&
              data.gentleChime is bool &&
              data.vibrate is bool &&
+             (!('notifyMinutesBefore' in data) || isValidLeadMinutes(data.notifyMinutesBefore)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -72,6 +78,10 @@ service cloud.firestore {
              (!('dueDate' in data) || isValidDateString(data.dueDate)) &&
              (!('reminderTime' in data) || isValidTimeString(data.reminderTime)) &&
              (!('notifyTenMinBefore' in data) || data.notifyTenMinBefore is bool) &&
+             (!('notifyMinutesBefore' in data) || isValidLeadMinutes(data.notifyMinutesBefore)) &&
+             (!('dailyTask' in data) || data.dailyTask is bool) &&
+             (!('pausedDate' in data) || isValidDateString(data.pausedDate)) &&
+             (!('lastCompletedDate' in data) || isValidDateString(data.lastCompletedDate)) &&
              (!('alarmEnabled' in data) || data.alarmEnabled is bool) &&
              data.completed is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -90,9 +100,43 @@ service cloud.firestore {
              data.notifyHour is int && data.notifyHour >= 0 && data.notifyHour <= 23 &&
              data.notifyMinute is int && data.notifyMinute >= 0 && data.notifyMinute <= 59 &&
              data.notifyTwoDaysBefore is bool &&
+             (!('notifyDaysBefore' in data) || (data.notifyDaysBefore is int && data.notifyDaysBefore >= 0 && data.notifyDaysBefore <= 30)) &&
              data.notifyOnDay is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.displayName is string && data.displayName.size() <= 120 &&
+             data.email is string && data.email.size() <= 160 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow list: if false;
+      allow get: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
     }
 
     match /users/{userId}/reminders/{reminderId} {
@@ -108,8 +152,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'title', 'date', 'time', 'notes',
-                         'category', 'notificationEnabled', 'completed',
-                         'createdAt', 'updatedAt'
+                         'category', 'notificationEnabled', 'notifyMinutesBefore',
+                         'completed', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidReminder(incoming(), userId);
 
@@ -120,7 +164,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'date', 'time', 'notes', 'category',
-                         'notificationEnabled', 'completed', 'updatedAt'
+                         'notificationEnabled', 'notifyMinutesBefore',
+                         'completed', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(reminderId);
@@ -139,7 +184,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'label', 'hour', 'minute', 'repeatDays',
-                         'active', 'gentleChime', 'vibrate',
+                         'active', 'gentleChime', 'vibrate', 'notifyMinutesBefore',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidAlarm(incoming(), userId);
@@ -151,7 +196,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'label', 'hour', 'minute', 'repeatDays',
-                         'active', 'gentleChime', 'vibrate', 'updatedAt'
+                         'active', 'gentleChime', 'vibrate',
+                         'notifyMinutesBefore', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(alarmId);
@@ -169,8 +215,9 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'title', 'priority', 'dueDate',
-                         'reminderTime', 'notifyTenMinBefore', 'alarmEnabled',
-                         'completed', 'createdAt', 'updatedAt'
+                         'reminderTime', 'notifyTenMinBefore', 'notifyMinutesBefore',
+                         'dailyTask', 'pausedDate', 'lastCompletedDate',
+                         'alarmEnabled', 'completed', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidChecklistItem(incoming(), userId);
 
@@ -181,8 +228,9 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'priority', 'dueDate', 'reminderTime',
-                         'notifyTenMinBefore', 'alarmEnabled',
-                         'completed', 'updatedAt'
+                         'notifyTenMinBefore', 'notifyMinutesBefore',
+                         'dailyTask', 'pausedDate', 'lastCompletedDate',
+                         'alarmEnabled', 'completed', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(itemId);
@@ -204,7 +252,7 @@ service cloud.firestore {
                          'userId', 'personName', 'birthMonth', 'birthDay',
                          'birthYear', 'relationship', 'notes',
                          'notifyHour', 'notifyMinute',
-                         'notifyTwoDaysBefore', 'notifyOnDay',
+                         'notifyTwoDaysBefore', 'notifyDaysBefore', 'notifyOnDay',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidBirthday(incoming(), userId);
@@ -217,7 +265,8 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'personName', 'birthMonth', 'birthDay', 'birthYear',
                          'relationship', 'notes', 'notifyHour', 'notifyMinute',
-                         'notifyTwoDaysBefore', 'notifyOnDay', 'updatedAt'
+                         'notifyTwoDaysBefore', 'notifyDaysBefore', 'notifyOnDay',
+                         'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(birthdayId);

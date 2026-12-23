@@ -49,6 +49,7 @@ data class Reminder(
     val notes: String = "",
     val category: String = ReminderCategory.PERSONAL.name,
     val notificationEnabled: Boolean = true,
+    val notifyMinutesBefore: Long = 10L,
     val completed: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -68,6 +69,7 @@ data class Alarm(
     val active: Boolean = true,
     val gentleChime: Boolean = true,
     val vibrate: Boolean = true,
+    val notifyMinutesBefore: Long = 10L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -82,12 +84,22 @@ data class ChecklistItem(
     val dueDate: String? = null,
     val reminderTime: String? = null,
     val notifyTenMinBefore: Boolean = true,
+    val notifyMinutesBefore: Long = 10L,
+    val dailyTask: Boolean = false,
+    val pausedDate: String? = null,
+    val lastCompletedDate: String? = null,
     val alarmEnabled: Boolean = false,
     val completed: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val priorityEnum: ChecklistPriority get() = ChecklistPriority.fromRaw(priority)
+
+    fun effectiveCompleted(todayIso: String = DateHelpers.todayIso()): Boolean =
+        if (dailyTask) lastCompletedDate == todayIso else completed
+
+    fun pausedForDate(todayIso: String = DateHelpers.todayIso()): Boolean =
+        dailyTask && pausedDate == todayIso
 }
 
 @Keep
@@ -104,6 +116,7 @@ data class Birthday(
     val notifyHour: Long = 8L,
     val notifyMinute: Long = 0L,
     val notifyTwoDaysBefore: Boolean = true,
+    val notifyDaysBefore: Long = 2L,
     val notifyOnDay: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -263,6 +276,27 @@ object DateHelpers {
         return SimpleDateFormat("h:mm a", Locale.getDefault()).format(cal.time)
     }
 
+    fun formatLeadTime(minutes: Int, compact: Boolean = false): String {
+        val m = minutes.coerceIn(0, 1440)
+        return when {
+            m == 0 -> if (compact) "At time" else "At scheduled time"
+            m % 1440 == 0 -> {
+                val d = m / 1440
+                if (compact) "-${d}d" else "$d day before"
+            }
+            m % 60 == 0 -> {
+                val h = m / 60
+                if (compact) "-${h}h" else if (h == 1) "1 hr before" else "$h hrs before"
+            }
+            m > 60 -> {
+                val h = m / 60
+                val rem = m % 60
+                if (compact) "-${h}h${rem}m" else "${h}h ${rem}m before"
+            }
+            else -> if (compact) "-${m}m" else "$m min before"
+        }
+    }
+
     fun timeDigits(hour: Int, minute: Int): Pair<String, String> {
         val hour12 = when (val h = hour % 12) {
             0 -> 12
@@ -402,6 +436,29 @@ object TriggerMath {
         return cal.timeInMillis
     }
 
+    /** Returns exact epoch millis for the advance notification fired [minutesBefore] target millis. */
+    fun advanceNotificationMillis(targetMillis: Long, minutesBefore: Int): Long =
+        targetMillis - (minutesBefore.coerceIn(0, 1440).toLong() * 60_000L)
+
+    /** Returns the next daily occurrence epoch millis at [time24]. If [skipToday], always targets tomorrow. */
+    fun nextDailyOccurrenceMillis(
+        time24: String,
+        now: Calendar = Calendar.getInstance(),
+        skipToday: Boolean = false
+    ): Long {
+        val (hour, minute) = DateHelpers.parseTime24(time24)
+        val cal = (now.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (skipToday || !cal.after(now)) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.timeInMillis
+    }
+
     /** Returns epoch millis for the gentle notification fired 10 minutes before [taskAlarmMillis]. */
     fun taskTenMinBeforeMillis(
         dateIso: String?,
@@ -486,6 +543,30 @@ object TriggerMath {
         return (next.get(Calendar.YEAR) - birthYear).takeIf { it > 0 }
     }
 
+    /** Returns the next future trigger millis for the "[daysBefore] days before birthday" notification. */
+    fun birthdayDaysBeforeMillis(
+        birthMonth: Int,
+        birthDay: Int,
+        daysBefore: Int,
+        notifyHour: Int,
+        notifyMinute: Int,
+        now: Calendar = Calendar.getInstance()
+    ): Long {
+        val safeDays = daysBefore.coerceIn(0, 30)
+        val bday = nextBirthdayCalendar(birthMonth, birthDay, notifyHour, notifyMinute, now, includePastToday = true)
+        bday.add(Calendar.DAY_OF_YEAR, -safeDays)
+        if (!bday.after(now)) {
+            val nextYear = nextBirthdayCalendar(
+                birthMonth, birthDay, notifyHour, notifyMinute,
+                (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, safeDays + 1) },
+                includePastToday = true
+            )
+            nextYear.add(Calendar.DAY_OF_YEAR, -safeDays)
+            return nextYear.timeInMillis
+        }
+        return bday.timeInMillis
+    }
+
     /** Returns the next future trigger millis for the "2 days before birthday" notification. */
     fun birthdayTwoDaysBeforeMillis(
         birthMonth: Int,
@@ -493,20 +574,7 @@ object TriggerMath {
         notifyHour: Int,
         notifyMinute: Int,
         now: Calendar = Calendar.getInstance()
-    ): Long {
-        val bday = nextBirthdayCalendar(birthMonth, birthDay, notifyHour, notifyMinute, now, includePastToday = true)
-        bday.add(Calendar.DAY_OF_YEAR, -2)
-        if (!bday.after(now)) {
-            val nextYear = nextBirthdayCalendar(
-                birthMonth, birthDay, notifyHour, notifyMinute,
-                (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 3) },
-                includePastToday = true
-            )
-            nextYear.add(Calendar.DAY_OF_YEAR, -2)
-            return nextYear.timeInMillis
-        }
-        return bday.timeInMillis
-    }
+    ): Long = birthdayDaysBeforeMillis(birthMonth, birthDay, 2, notifyHour, notifyMinute, now)
 
     /** Returns the next future trigger millis for the "On birthday day" notification. */
     fun birthdayOnDayMillis(

@@ -5,6 +5,7 @@
     <string name="auth_privacy_note">Your schedule stays private and synced across your devices.</string>
     <string name="nav_today">Calendar</string>
     <string name="nav_checklist">Checklist</string>
+    <string name="nav_daily">Daily</string>
     <string name="nav_birthdays">Birthdays</string>
     <string name="nav_alarms">Alarms</string>
     <string name="action_sign_out">Sign out</string>
@@ -23,6 +24,8 @@
     <string name="empty_reminders_body">Tap + to add a calendar reminder for this date.</string>
     <string name="empty_checklist_title">No tasks scheduled yet</string>
     <string name="empty_checklist_body">Add a short-term task or test above — checklists group automatically by day.</string>
+    <string name="empty_daily_title">No daily routines yet</string>
+    <string name="empty_daily_body">Add habits or tasks you repeat every day — no date needed, and you can pause any alarm for today.</string>
     <string name="empty_alarms_title">No alarms set</string>
     <string name="empty_alarms_body">Create a gentle wake-up or evening wind-down alarm.</string>
 </resources>

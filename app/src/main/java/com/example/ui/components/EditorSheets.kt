@@ -23,8 +23,11 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -78,6 +81,7 @@ private val RELATIONSHIP_PRESETS = listOf("Family", "Friend", "Colleague", "Neig
 fun ReminderEditorSheet(
     initial: Reminder?,
     defaultDate: String,
+    defaultNotifyMinutes: Int = 10,
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -87,6 +91,7 @@ fun ReminderEditorSheet(
         notes: String,
         category: ReminderCategory,
         notificationEnabled: Boolean,
+        notifyMinutesBefore: Int,
         completed: Boolean
     ) -> Unit
 ) {
@@ -99,6 +104,9 @@ fun ReminderEditorSheet(
     var notes by remember { mutableStateOf(initial?.notes.orEmpty()) }
     var category by remember { mutableStateOf(initial?.categoryEnum ?: ReminderCategory.PERSONAL) }
     var notify by remember { mutableStateOf(initial?.notificationEnabled ?: true) }
+    var notifyMinutesBefore by remember {
+        mutableStateOf(initial?.notifyMinutesBefore?.toInt() ?: defaultNotifyMinutes)
+    }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -171,20 +179,39 @@ fun ReminderEditorSheet(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
-                    Text("Gentle notification", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Quiet chime at scheduled time",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Gentle notification", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (notify) DateHelpers.formatLeadTime(notifyMinutesBefore) else "Notifications muted",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = notify, onCheckedChange = { notify = it })
+                    }
+                    if (notify) {
+                        HorizontalDivider()
+                        LeadTimeSelector(
+                            minutesBefore = notifyMinutesBefore,
+                            onSelectMinutes = { notifyMinutesBefore = it },
+                            label = "Heads-up timing"
+                        )
+                    }
                 }
-                Switch(checked = notify, onCheckedChange = { notify = it })
             }
             Row(
                 modifier = Modifier
@@ -206,6 +233,7 @@ fun ReminderEditorSheet(
                                 notes,
                                 category,
                                 notify,
+                                notifyMinutesBefore,
                                 initial?.completed ?: false
                             )
                             onDismiss()
@@ -251,6 +279,7 @@ fun ReminderEditorSheet(
 @Composable
 fun AlarmEditorSheet(
     initial: Alarm?,
+    defaultNotifyMinutes: Int = 10,
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -260,7 +289,8 @@ fun AlarmEditorSheet(
         repeatDays: List<Int>,
         active: Boolean,
         gentleChime: Boolean,
-        vibrate: Boolean
+        vibrate: Boolean,
+        notifyMinutesBefore: Int
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -277,6 +307,9 @@ fun AlarmEditorSheet(
     }
     var gentleChime by remember { mutableStateOf(initial?.gentleChime ?: true) }
     var vibrate by remember { mutableStateOf(initial?.vibrate ?: true) }
+    var notifyMinutesBefore by remember {
+        mutableStateOf(initial?.notifyMinutesBefore?.toInt() ?: defaultNotifyMinutes)
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -350,6 +383,18 @@ fun AlarmEditorSheet(
                 Text("Vibrate", style = MaterialTheme.typography.titleSmall)
                 Switch(checked = vibrate, onCheckedChange = { vibrate = it })
             }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                LeadTimeSelector(
+                    minutesBefore = notifyMinutesBefore,
+                    onSelectMinutes = { notifyMinutesBefore = it },
+                    label = "Pre-alarm notification",
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -369,7 +414,8 @@ fun AlarmEditorSheet(
                             selectedDays.toList().sorted(),
                             true,
                             gentleChime,
-                            vibrate
+                            vibrate,
+                            notifyMinutesBefore
                         )
                         onDismiss()
                     },
@@ -389,6 +435,8 @@ fun AlarmEditorSheet(
 fun ChecklistEditorSheet(
     initial: ChecklistItem?,
     defaultDueDate: String? = null,
+    defaultDailyTask: Boolean = false,
+    defaultNotifyMinutes: Int = 10,
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -397,6 +445,10 @@ fun ChecklistEditorSheet(
         dueDate: String?,
         reminderTime: String?,
         notifyTenMinBefore: Boolean,
+        notifyMinutesBefore: Int,
+        dailyTask: Boolean,
+        pausedDate: String?,
+        lastCompletedDate: String?,
         alarmEnabled: Boolean,
         completed: Boolean
     ) -> Unit
@@ -404,9 +456,15 @@ fun ChecklistEditorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember { mutableStateOf(initial?.title.orEmpty()) }
     var priority by remember { mutableStateOf(initial?.priorityEnum ?: ChecklistPriority.NORMAL) }
-    var dueDate by remember { mutableStateOf(initial?.dueDate ?: defaultDueDate) }
+    var dailyTask by remember { mutableStateOf(initial?.dailyTask ?: defaultDailyTask) }
+    var dueDate by remember {
+        mutableStateOf(if (initial?.dailyTask ?: defaultDailyTask) null else (initial?.dueDate ?: defaultDueDate))
+    }
     var reminderTime by remember { mutableStateOf(initial?.reminderTime) }
     var notifyTenMinBefore by remember { mutableStateOf(initial?.notifyTenMinBefore ?: true) }
+    var notifyMinutesBefore by remember {
+        mutableStateOf(initial?.notifyMinutesBefore?.toInt() ?: defaultNotifyMinutes)
+    }
     var alarmEnabled by remember { mutableStateOf(initial?.alarmEnabled ?: (initial?.reminderTime != null)) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
@@ -420,19 +478,60 @@ fun ChecklistEditorSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = if (initial == null) "New Checklist Task" else "Edit Task",
+                text = when {
+                    initial != null && dailyTask -> "Edit Daily Task"
+                    initial != null -> "Edit Task"
+                    dailyTask -> "New Daily Task"
+                    else -> "New Checklist Task"
+                },
                 style = MaterialTheme.typography.headlineSmall
             )
             OutlinedTextField(
                 value = title,
                 onValueChange = { if (it.length <= 160) title = it },
-                label = { Text("Task or test title") },
+                label = { Text(if (dailyTask) "Daily habit or task" else "Task or test title") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("checklist_title_input")
             )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = if (dailyTask) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Repeat daily", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (dailyTask) "No date needed · appears in Daily tab" else "One-time task grouped by day",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = dailyTask,
+                        onCheckedChange = { checked ->
+                            dailyTask = checked
+                            if (checked) dueDate = null
+                        },
+                        modifier = Modifier.testTag("checklist_daily_switch")
+                    )
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Priority", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -445,23 +544,25 @@ fun ChecklistEditorSheet(
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = { showDatePicker = true },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+            if (!dailyTask) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(dueDate?.let { DateHelpers.displayShortDate(it) } ?: "Pick day")
-                }
-                if (dueDate != null) {
-                    IconButton(onClick = { dueDate = null }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear due date")
+                    OutlinedButton(
+                        onClick = { showDatePicker = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(dueDate?.let { DateHelpers.displayShortDate(it) } ?: "Pick day")
+                    }
+                    if (dueDate != null) {
+                        IconButton(onClick = { dueDate = null }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear due date")
+                        }
                     }
                 }
             }
@@ -507,9 +608,13 @@ fun ChecklistEditorSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Notification 10 min before", style = MaterialTheme.typography.titleSmall)
+                                Text("Advance notification", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    "Gentle heads-up before ${DateHelpers.formatTime12(reminderTime!!)}",
+                                    text = if (notifyTenMinBefore) {
+                                        "${DateHelpers.formatLeadTime(notifyMinutesBefore)} ${DateHelpers.formatTime12(reminderTime!!)}"
+                                    } else {
+                                        "No advance heads-up"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -518,6 +623,13 @@ fun ChecklistEditorSheet(
                                 checked = notifyTenMinBefore,
                                 onCheckedChange = { notifyTenMinBefore = it },
                                 modifier = Modifier.testTag("checklist_notify_10m_switch")
+                            )
+                        }
+                        if (notifyTenMinBefore) {
+                            LeadTimeSelector(
+                                minutesBefore = notifyMinutesBefore,
+                                onSelectMinutes = { notifyMinutesBefore = it },
+                                label = "Notification timing"
                             )
                         }
                         HorizontalDivider()
@@ -560,11 +672,15 @@ fun ChecklistEditorSheet(
                                 initial?.id,
                                 title,
                                 priority,
-                                dueDate,
+                                if (dailyTask) null else dueDate,
                                 reminderTime,
                                 notifyTenMinBefore,
+                                notifyMinutesBefore,
+                                dailyTask,
+                                if (dailyTask) initial?.pausedDate else null,
+                                if (dailyTask) initial?.lastCompletedDate else null,
                                 if (reminderTime != null) alarmEnabled else false,
-                                initial?.completed ?: false
+                                if (dailyTask) false else (initial?.completed ?: false)
                             )
                             onDismiss()
                         }
@@ -627,6 +743,7 @@ fun BirthdayEditorSheet(
         notifyHour: Int,
         notifyMinute: Int,
         notifyTwoDaysBefore: Boolean,
+        notifyDaysBefore: Int,
         notifyOnDay: Boolean
     ) -> Unit
 ) {
@@ -641,6 +758,7 @@ fun BirthdayEditorSheet(
     var notifyHour by remember { mutableStateOf(initial?.notifyHour?.toInt() ?: 8) }
     var notifyMinute by remember { mutableStateOf(initial?.notifyMinute?.toInt() ?: 0) }
     var notifyTwoDaysBefore by remember { mutableStateOf(initial?.notifyTwoDaysBefore ?: true) }
+    var notifyDaysBefore by remember { mutableStateOf(initial?.notifyDaysBefore?.toInt() ?: 2) }
     var notifyOnDay by remember { mutableStateOf(initial?.notifyOnDay ?: true) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
@@ -763,8 +881,34 @@ fun BirthdayEditorSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Notify 2 days before", style = MaterialTheme.typography.titleSmall)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Advance notification", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (notifyTwoDaysBefore) {
+                                    if (notifyDaysBefore == 1) "1 day before" else "$notifyDaysBefore days before"
+                                } else {
+                                    "Disabled"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Switch(checked = notifyTwoDaysBefore, onCheckedChange = { notifyTwoDaysBefore = it })
+                    }
+                    if (notifyTwoDaysBefore) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(1, 2, 3, 7).forEach { days ->
+                                FilterChip(
+                                    selected = notifyDaysBefore == days,
+                                    onClick = { notifyDaysBefore = days },
+                                    label = { Text("${days}d before") },
+                                    modifier = Modifier.testTag("birthday_days_before_$days")
+                                )
+                            }
+                        }
                     }
                     HorizontalDivider()
                     Row(
@@ -812,6 +956,7 @@ fun BirthdayEditorSheet(
                                 notifyHour,
                                 notifyMinute,
                                 notifyTwoDaysBefore,
+                                notifyDaysBefore,
                                 notifyOnDay
                             )
                             onDismiss()
@@ -861,6 +1006,10 @@ fun BirthdayEditorSheet(
 fun AccountSheet(
     displayName: String,
     email: String,
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit,
+    defaultNotifyMinutes: Int,
+    onChangeDefaultNotifyMinutes: (Int) -> Unit,
     hasNotificationPermission: Boolean,
     hasExactAlarmPermission: Boolean,
     onRequestNotifications: () -> Unit,
@@ -873,6 +1022,7 @@ fun AccountSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -921,6 +1071,54 @@ fun AccountSheet(
             }
 
             HorizontalDivider()
+
+            // Theme toggle switch
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isDarkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                        contentDescription = null,
+                        tint = if (isDarkMode) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dark mode", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (isDarkMode) "Warm evening espresso" else "Sunlit linen daylight",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isDarkMode,
+                        onCheckedChange = onToggleDarkMode,
+                        modifier = Modifier.testTag("settings_dark_mode_switch")
+                    )
+                }
+            }
+
+            // Default notification lead time
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                LeadTimeSelector(
+                    minutesBefore = defaultNotifyMinutes,
+                    onSelectMinutes = onChangeDefaultNotifyMinutes,
+                    label = "Default alert timing",
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            }
 
             if (!hasExactAlarmPermission) {
                 OutlinedButton(

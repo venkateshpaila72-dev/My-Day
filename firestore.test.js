@@ -103,8 +103,20 @@ function validBirthday(userId, now = new Date(Date.now() - 1000)) {
   };
 }
 
+function validUserProfile(userId, now = new Date(Date.now() - 1000)) {
+  return {
+    userId,
+    displayName: "Alice",
+    email: "alice@example.com",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 test("Unauthenticated user cannot read or write any user collection", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").get());
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("reminders").get()
   );
@@ -124,6 +136,42 @@ test("Unauthenticated user cannot read or write any user collection", async () =
   );
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("birthdays").get()
+  );
+});
+
+test("Owner can create, read, and update own user profile but cannot list or delete users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDoc = aliceDb.collection("users").doc(ALICE_UID);
+
+  // Valid create
+  await assertSucceeds(aliceDoc.set(validUserProfile(ALICE_UID)));
+
+  // Owner get succeeds
+  await assertSucceeds(aliceDoc.get());
+
+  // Listing all users is denied to prevent enumeration
+  await assertFails(aliceDb.collection("users").get());
+
+  // Valid update
+  await assertSucceeds(
+    aliceDoc.update({
+      displayName: "Alice R.",
+      email: "alice@example.com",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Delete denied
+  await assertFails(aliceDoc.delete());
+
+  // Cross-user get/write denied
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Spoof",
+      updatedAt: new Date(Date.now() - 500),
+    })
   );
 });
 
@@ -412,3 +460,78 @@ test("Cross-user access is strictly denied across all collections", async () => 
       .delete()
   );
 });
+
+test("Daily tasks and customizable notification lead times obey rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userDoc = aliceDb.collection("users").doc(ALICE_UID);
+  const now = new Date(Date.now() - 1000);
+
+  // Daily checklist item without dueDate succeeds
+  await assertSucceeds(
+    userDoc.collection("checklist").doc("daily_1").set({
+      userId: ALICE_UID,
+      title: "Morning stretch",
+      priority: "NORMAL",
+      dailyTask: true,
+      reminderTime: "07:00",
+      notifyTenMinBefore: true,
+      notifyMinutesBefore: 15,
+      alarmEnabled: true,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Pausing today and completing today succeed
+  await assertSucceeds(
+    userDoc.collection("checklist").doc("daily_1").update({
+      pausedDate: "2026-12-23",
+      lastCompletedDate: "2026-12-22",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Out-of-range notifyMinutesBefore fails
+  await assertFails(
+    userDoc.collection("checklist").doc("daily_bad").set({
+      userId: ALICE_UID,
+      title: "Bad lead time",
+      priority: "NORMAL",
+      dailyTask: true,
+      notifyMinutesBefore: 2000,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Custom notifyMinutesBefore on reminder & alarm succeed
+  await assertSucceeds(
+    userDoc.collection("reminders").doc("rem_lead").set({
+      ...validReminder(ALICE_UID, now),
+      notifyMinutesBefore: 30,
+    })
+  );
+  await assertSucceeds(
+    userDoc.collection("alarms").doc("alarm_lead").set({
+      ...validAlarm(ALICE_UID, now),
+      notifyMinutesBefore: 5,
+    })
+  );
+
+  // Custom notifyDaysBefore on birthday: valid 3 succeeds, invalid 45 fails
+  await assertSucceeds(
+    userDoc.collection("birthdays").doc("bday_lead").set({
+      ...validBirthday(ALICE_UID, now),
+      notifyDaysBefore: 3,
+    })
+  );
+  await assertFails(
+    userDoc.collection("birthdays").doc("bday_lead_bad").set({
+      ...validBirthday(ALICE_UID, now),
+      notifyDaysBefore: 45,
+    })
+  );
+});
+

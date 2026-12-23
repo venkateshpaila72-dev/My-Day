@@ -1,5 +1,18 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account document stored at users/{userId} so the parent users collection contains real documents.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "Google account display name (0-120 chars)." },
+        "email": { "type": "string", "description": "Google account email address (0-160 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": ["userId", "displayName", "email", "createdAt", "updatedAt"]
+    },
     "Reminder": {
       "title": "Reminder",
       "description": "A calendar reminder belonging to a signed-in user.",
@@ -12,6 +25,7 @@
         "notes": { "type": "string", "description": "Optional reminder details (0-500 chars)." },
         "category": { "type": "string", "enum": ["WORK", "PERSONAL", "HEALTH", "ERRANDS"], "description": "Reminder category." },
         "notificationEnabled": { "type": "boolean", "description": "Whether a gentle notification should fire." },
+        "notifyMinutesBefore": { "type": "integer", "description": "Optional advance notification lead time in minutes (0..1440, default 10)." },
         "completed": { "type": "boolean", "description": "Whether the reminder has been completed." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
@@ -31,6 +45,7 @@
         "active": { "type": "boolean", "description": "Whether the alarm is currently armed." },
         "gentleChime": { "type": "boolean", "description": "Whether to use a softer gentle chime style." },
         "vibrate": { "type": "boolean", "description": "Whether the alarm should vibrate." },
+        "notifyMinutesBefore": { "type": "integer", "description": "Optional advance heads-up notification minutes before alarm (0..1440, default 10)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
       },
@@ -44,9 +59,13 @@
         "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
         "title": { "type": "string", "description": "Task title (1-160 chars)." },
         "priority": { "type": "string", "enum": ["LOW", "NORMAL", "HIGH"], "description": "Task priority level." },
-        "dueDate": { "type": "string", "description": "Optional YYYY-MM-DD due date; omitted when unset." },
+        "dueDate": { "type": "string", "description": "Optional YYYY-MM-DD due date; omitted when unset or for daily tasks." },
         "reminderTime": { "type": "string", "description": "Optional HH:mm target time; omitted when unset." },
-        "notifyTenMinBefore": { "type": "boolean", "description": "Whether to send a notification 10 minutes before reminderTime." },
+        "notifyTenMinBefore": { "type": "boolean", "description": "Whether to send an advance notification before reminderTime." },
+        "notifyMinutesBefore": { "type": "integer", "description": "Optional lead time in minutes before reminderTime (0..1440, default 10)." },
+        "dailyTask": { "type": "boolean", "description": "Optional flag indicating this task repeats every day without needing a date." },
+        "pausedDate": { "type": "string", "description": "Optional YYYY-MM-DD date on which a daily task alarm is stopped for today only." },
+        "lastCompletedDate": { "type": "string", "description": "Optional YYYY-MM-DD date when a daily task was last marked complete." },
         "alarmEnabled": { "type": "boolean", "description": "Whether to ring a real phone alarm at reminderTime." },
         "completed": { "type": "boolean", "description": "Whether the checklist item is completed." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
@@ -68,7 +87,8 @@
         "notes": { "type": "string", "description": "Optional gift or celebration notes (0-300 chars)." },
         "notifyHour": { "type": "integer", "description": "Hour to notify (0..23), defaults to 8 (8 AM)." },
         "notifyMinute": { "type": "integer", "description": "Minute to notify (0..59)." },
-        "notifyTwoDaysBefore": { "type": "boolean", "description": "Notify 2 days before birthday." },
+        "notifyTwoDaysBefore": { "type": "boolean", "description": "Notify before the birthday." },
+        "notifyDaysBefore": { "type": "integer", "description": "Optional custom number of days before birthday to notify (0..30, default 2)." },
         "notifyOnDay": { "type": "boolean", "description": "Notify on the birthday." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
@@ -77,6 +97,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile document holding account info and anchoring user subcollections."
+    },
     "/users/{userId}/reminders/{reminderId}": {
       "schema": { "$ref": "#/entities/Reminder" },
       "description": "Per-user calendar reminders."

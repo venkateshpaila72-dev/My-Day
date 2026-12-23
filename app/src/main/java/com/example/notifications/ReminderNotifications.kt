@@ -29,8 +29,19 @@ import com.example.data.Alarm
 import com.example.data.Birthday
 import com.example.data.ChecklistItem
 import com.example.data.DateHelpers
+import com.example.data.MyDaysRepository
 import com.example.data.Reminder
 import com.example.data.TriggerMath
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import android.widget.Toast
 import java.util.Calendar
 
 object NotificationConstants {
@@ -40,6 +51,10 @@ object NotificationConstants {
 
     const val ACTION_STOP_ALARM = "com.example.action.STOP_ALARM"
     const val ACTION_SNOOZE_ALARM = "com.example.action.SNOOZE_ALARM"
+    const val ACTION_COMPLETE_TASK = "com.example.action.COMPLETE_TASK"
+
+    const val TASK_TYPE_CHECKLIST = "checklist"
+    const val TASK_TYPE_REMINDER = "reminder"
 
     const val EXTRA_TITLE = "extra_title"
     const val EXTRA_BODY = "extra_body"
@@ -47,6 +62,96 @@ object NotificationConstants {
     const val EXTRA_CHANNEL = "extra_channel"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
     const val EXTRA_VIBRATE = "extra_vibrate"
+    const val EXTRA_TASK_TYPE = "extra_task_type"
+    const val EXTRA_ITEM_ID = "extra_item_id"
+    const val EXTRA_USER_ID = "extra_user_id"
+    const val EXTRA_IS_DAILY = "extra_is_daily"
+}
+
+object TaskCompletionHelper {
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    suspend fun markCompleted(
+        context: Context,
+        userId: String?,
+        taskType: String?,
+        itemId: String?,
+        isDaily: Boolean = false
+    ): Boolean {
+        if (taskType.isNullOrBlank() || itemId.isNullOrBlank()) return false
+        val appContext = context.applicationContext
+        val currentUid = Firebase.auth.currentUser?.uid ?: return false
+        if (!userId.isNullOrBlank() && userId != currentUid) {
+            Log.w("TaskCompletion", "Refusing completion for mismatched user")
+            return false
+        }
+        return try {
+            val databaseId = appContext.getString(R.string.firestore_database_id)
+            val db = FirebaseFirestore.getInstance(databaseId)
+            val repo = MyDaysRepository(db)
+            val scheduler = AlarmScheduler(appContext)
+            val result = when (taskType) {
+                NotificationConstants.TASK_TYPE_CHECKLIST -> {
+                    scheduler.cancelChecklistItem(itemId)
+                    if (isDaily) {
+                        val todayIso = DateHelpers.todayIso()
+                        val updateResult = repo.markDailyTaskCompletedDate(currentUid, itemId, todayIso)
+                        if (updateResult.isSuccess) {
+                            // Re-read to immediately schedule tomorrow's occurrence in the background.
+                            runCatching {
+                                val doc = db.collection("users").document(currentUid)
+                                    .collection("checklist").document(itemId).get().await()
+                                doc.toObject(ChecklistItem::class.java)?.let { updated ->
+                                    scheduler.syncChecklistItem(updated)
+                                }
+                            }
+                        }
+                        updateResult
+                    } else {
+                        repo.toggleChecklistCompleted(currentUid, itemId, true)
+                    }
+                }
+                NotificationConstants.TASK_TYPE_REMINDER -> {
+                    scheduler.cancelReminder(itemId)
+                    repo.toggleReminderCompleted(currentUid, itemId, true)
+                }
+                else -> return false
+            }
+            val success = result.isSuccess
+            withContext(Dispatchers.Main) {
+                val msg = when {
+                    success && isDaily -> "Done for today · resets tomorrow"
+                    success -> "Marked complete in My Days"
+                    else -> "Couldn't update task — open app to complete"
+                }
+                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+            }
+            success
+        } catch (e: Exception) {
+            Log.w("TaskCompletion", "Failed to complete task from alarm: ${e.message}", e)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    appContext,
+                    "Couldn't update task — open app to complete",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            false
+        }
+    }
+
+    fun markCompletedAsync(
+        context: Context,
+        userId: String?,
+        taskType: String?,
+        itemId: String?,
+        isDaily: Boolean = false
+    ) {
+        val appContext = context.applicationContext
+        backgroundScope.launch {
+            markCompleted(appContext, userId, taskType, itemId, isDaily)
+        }
+    }
 }
 
 object AlarmSoundPlayer {
@@ -124,12 +229,43 @@ class AlarmActionReceiver : BroadcastReceiver() {
         val notifId = intent.getIntExtra(NotificationConstants.EXTRA_NOTIF_ID, 7001)
         val title = intent.getStringExtra(NotificationConstants.EXTRA_TITLE) ?: "My Days Alarm"
         val body = intent.getStringExtra(NotificationConstants.EXTRA_BODY) ?: "Snoozed alarm"
+        val taskType = intent.getStringExtra(NotificationConstants.EXTRA_TASK_TYPE)
+        val itemId = intent.getStringExtra(NotificationConstants.EXTRA_ITEM_ID)
+        val userId = intent.getStringExtra(NotificationConstants.EXTRA_USER_ID)
+        val isDaily = intent.getBooleanExtra(NotificationConstants.EXTRA_IS_DAILY, false)
 
         AlarmSoundPlayer.stop()
         context.getSystemService(NotificationManager::class.java)?.cancel(notifId)
 
-        if (intent.action == NotificationConstants.ACTION_SNOOZE_ALARM) {
-            AlarmScheduler(context).scheduleSnooze(title, body, notifId)
+        when (intent.action) {
+            NotificationConstants.ACTION_SNOOZE_ALARM -> {
+                // Keep task incomplete and carry its ID forward so the snoozed alarm also offers Mark Done.
+                AlarmScheduler(context).scheduleSnooze(
+                    title = title,
+                    body = body,
+                    baseNotifId = notifId,
+                    taskType = taskType,
+                    itemId = itemId,
+                    userId = userId,
+                    isDaily = isDaily
+                )
+            }
+            NotificationConstants.ACTION_COMPLETE_TASK -> {
+                val pendingResult = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        TaskCompletionHelper.markCompleted(
+                            context = context.applicationContext,
+                            userId = userId,
+                            taskType = taskType,
+                            itemId = itemId,
+                            isDaily = isDaily
+                        )
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
         }
     }
 }
@@ -141,6 +277,10 @@ class ReminderReceiver : BroadcastReceiver() {
         val body = intent.getStringExtra(NotificationConstants.EXTRA_BODY) ?: "A gentle reminder for you."
         val isAlarm = intent.getBooleanExtra(NotificationConstants.EXTRA_IS_ALARM, false)
         val vibrate = intent.getBooleanExtra(NotificationConstants.EXTRA_VIBRATE, true)
+        val taskType = intent.getStringExtra(NotificationConstants.EXTRA_TASK_TYPE)
+        val itemId = intent.getStringExtra(NotificationConstants.EXTRA_ITEM_ID)
+        val userId = intent.getStringExtra(NotificationConstants.EXTRA_USER_ID)
+        val isDaily = intent.getBooleanExtra(NotificationConstants.EXTRA_IS_DAILY, false)
         val channelId = intent.getStringExtra(NotificationConstants.EXTRA_CHANNEL)
             ?: if (isAlarm) NotificationConstants.CHANNEL_ALARMS else NotificationConstants.CHANNEL_REMINDERS
         val notifId = intent.getIntExtra(
@@ -157,12 +297,26 @@ class ReminderReceiver : BroadcastReceiver() {
             wakeLock?.acquire(60_000L)
             try {
                 AlarmSoundPlayer.start(context, vibrate)
-                NotificationHelper.postAlarmNotification(context, notifId, title, body, vibrate)
+                NotificationHelper.postAlarmNotification(
+                    context = context,
+                    notificationId = notifId,
+                    title = title,
+                    body = body,
+                    vibrate = vibrate,
+                    taskType = taskType,
+                    itemId = itemId,
+                    userId = userId,
+                    isDaily = isDaily
+                )
                 val fullScreen = Intent(context, AlarmRingingActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     putExtra(NotificationConstants.EXTRA_TITLE, title)
                     putExtra(NotificationConstants.EXTRA_BODY, body)
                     putExtra(NotificationConstants.EXTRA_NOTIF_ID, notifId)
+                    putExtra(NotificationConstants.EXTRA_TASK_TYPE, taskType)
+                    putExtra(NotificationConstants.EXTRA_ITEM_ID, itemId)
+                    putExtra(NotificationConstants.EXTRA_USER_ID, userId)
+                    putExtra(NotificationConstants.EXTRA_IS_DAILY, isDaily)
                 }
                 context.startActivity(fullScreen)
             } catch (e: Exception) {
@@ -179,7 +333,11 @@ class ReminderReceiver : BroadcastReceiver() {
                 title = title,
                 body = body,
                 channelId = channelId,
-                vibrate = vibrate
+                vibrate = vibrate,
+                taskType = taskType,
+                itemId = itemId,
+                userId = userId,
+                isDaily = isDaily
             )
         }
     }
@@ -274,7 +432,11 @@ object NotificationHelper {
         title: String,
         body: String,
         channelId: String = NotificationConstants.CHANNEL_REMINDERS,
-        vibrate: Boolean = true
+        vibrate: Boolean = true,
+        taskType: String? = null,
+        itemId: String? = null,
+        userId: String? = null,
+        isDaily: Boolean = false
     ) {
         if (!hasNotificationPermission(context)) return
         NotificationChannels.ensureCreated(context)
@@ -299,6 +461,27 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentPending)
 
+        if (!taskType.isNullOrBlank() && !itemId.isNullOrBlank()) {
+            val donePending = PendingIntent.getBroadcast(
+                context,
+                notificationId + 3,
+                Intent(context, AlarmActionReceiver::class.java).apply {
+                    action = NotificationConstants.ACTION_COMPLETE_TASK
+                    putExtra(NotificationConstants.EXTRA_NOTIF_ID, notificationId)
+                    putExtra(NotificationConstants.EXTRA_TASK_TYPE, taskType)
+                    putExtra(NotificationConstants.EXTRA_ITEM_ID, itemId)
+                    putExtra(NotificationConstants.EXTRA_USER_ID, userId)
+                    putExtra(NotificationConstants.EXTRA_IS_DAILY, isDaily)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                R.drawable.ic_stat_my_days,
+                if (isDaily) "Done Today" else "Mark Done",
+                donePending
+            )
+        }
+
         if (!vibrate) {
             builder.setVibrate(longArrayOf(0L))
         }
@@ -315,16 +498,26 @@ object NotificationHelper {
         notificationId: Int,
         title: String,
         body: String,
-        vibrate: Boolean = true
+        vibrate: Boolean = true,
+        taskType: String? = null,
+        itemId: String? = null,
+        userId: String? = null,
+        isDaily: Boolean = false
     ) {
         if (!hasNotificationPermission(context)) return
         NotificationChannels.ensureCreated(context)
+
+        val hasTask = !taskType.isNullOrBlank() && !itemId.isNullOrBlank()
 
         val fullScreenIntent = Intent(context, AlarmRingingActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(NotificationConstants.EXTRA_TITLE, title)
             putExtra(NotificationConstants.EXTRA_BODY, body)
             putExtra(NotificationConstants.EXTRA_NOTIF_ID, notificationId)
+            putExtra(NotificationConstants.EXTRA_TASK_TYPE, taskType)
+            putExtra(NotificationConstants.EXTRA_ITEM_ID, itemId)
+            putExtra(NotificationConstants.EXTRA_USER_ID, userId)
+            putExtra(NotificationConstants.EXTRA_IS_DAILY, isDaily)
         }
         val fullScreenPending = PendingIntent.getActivity(
             context,
@@ -351,6 +544,10 @@ object NotificationHelper {
                 putExtra(NotificationConstants.EXTRA_NOTIF_ID, notificationId)
                 putExtra(NotificationConstants.EXTRA_TITLE, title)
                 putExtra(NotificationConstants.EXTRA_BODY, body)
+                putExtra(NotificationConstants.EXTRA_TASK_TYPE, taskType)
+                putExtra(NotificationConstants.EXTRA_ITEM_ID, itemId)
+                putExtra(NotificationConstants.EXTRA_USER_ID, userId)
+                putExtra(NotificationConstants.EXTRA_IS_DAILY, isDaily)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -366,6 +563,29 @@ object NotificationHelper {
             .setAutoCancel(false)
             .setFullScreenIntent(fullScreenPending, true)
             .setContentIntent(fullScreenPending)
+
+        if (hasTask) {
+            val donePending = PendingIntent.getBroadcast(
+                context,
+                notificationId + 3,
+                Intent(context, AlarmActionReceiver::class.java).apply {
+                    action = NotificationConstants.ACTION_COMPLETE_TASK
+                    putExtra(NotificationConstants.EXTRA_NOTIF_ID, notificationId)
+                    putExtra(NotificationConstants.EXTRA_TASK_TYPE, taskType)
+                    putExtra(NotificationConstants.EXTRA_ITEM_ID, itemId)
+                    putExtra(NotificationConstants.EXTRA_USER_ID, userId)
+                    putExtra(NotificationConstants.EXTRA_IS_DAILY, isDaily)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                R.drawable.ic_stat_my_days,
+                if (isDaily) "Done Today" else "Mark Done",
+                donePending
+            )
+        }
+
+        builder
             .addAction(R.drawable.ic_stat_my_days, "Snooze 5m", snoozePending)
             .addAction(R.drawable.ic_stat_my_days, "Stop", stopPending)
 
@@ -397,17 +617,45 @@ class AlarmScheduler(context: Context) {
     private val alarmManager = appContext.getSystemService(AlarmManager::class.java)
 
     fun syncReminder(reminder: Reminder) {
+        val preCode = requestCodeFor("rem_pre_${reminder.id}")
         val requestCode = requestCodeFor("rem_${reminder.id}")
         if (!reminder.notificationEnabled || reminder.completed) {
+            cancel(preCode)
             cancel(requestCode)
             return
         }
+        val nowMillis = System.currentTimeMillis()
         val triggerMillis = TriggerMath.taskAlarmMillis(reminder.date, reminder.time)
-        if (triggerMillis <= System.currentTimeMillis()) {
+        val leadMin = reminder.notifyMinutesBefore.toInt().coerceIn(0, 1440)
+        val displayTime = DateHelpers.formatTime12(reminder.time)
+        val body = reminder.notes.ifBlank { "Scheduled for $displayTime" }
+
+        if (leadMin > 0) {
+            val preMillis = TriggerMath.advanceNotificationMillis(triggerMillis, leadMin)
+            if (preMillis > nowMillis) {
+                schedule(
+                    requestCode = preCode,
+                    triggerAtMillis = preMillis,
+                    title = "In ${DateHelpers.formatLeadTime(leadMin, compact = true).removePrefix("-")} · ${reminder.title}",
+                    body = body,
+                    isAlarm = false,
+                    channelId = NotificationConstants.CHANNEL_REMINDERS,
+                    vibrate = true,
+                    taskType = NotificationConstants.TASK_TYPE_REMINDER,
+                    itemId = reminder.id,
+                    userId = reminder.userId
+                )
+            } else {
+                cancel(preCode)
+            }
+        } else {
+            cancel(preCode)
+        }
+
+        if (triggerMillis <= nowMillis) {
             cancel(requestCode)
             return
         }
-        val body = reminder.notes.ifBlank { "Scheduled for ${DateHelpers.formatTime12(reminder.time)}" }
         schedule(
             requestCode = requestCode,
             triggerAtMillis = triggerMillis,
@@ -415,58 +663,85 @@ class AlarmScheduler(context: Context) {
             body = body,
             isAlarm = false,
             channelId = NotificationConstants.CHANNEL_REMINDERS,
-            vibrate = true
+            vibrate = true,
+            taskType = NotificationConstants.TASK_TYPE_REMINDER,
+            itemId = reminder.id,
+            userId = reminder.userId
         )
     }
 
     fun cancelReminder(reminderId: String) {
+        cancel(requestCodeFor("rem_pre_$reminderId"))
         cancel(requestCodeFor("rem_$reminderId"))
     }
 
     /**
      * Schedules both:
-     * 1) A gentle notification 10 minutes BEFORE [ChecklistItem.reminderTime] (when notifyTenMinBefore = true)
+     * 1) A gentle advance notification [ChecklistItem.notifyMinutesBefore] minutes BEFORE [ChecklistItem.reminderTime]
      * 2) A real phone ALARM (or notification if alarmEnabled = false) AT exact [ChecklistItem.reminderTime]
+     * For daily tasks, pausing today or completing today skips today and automatically schedules tomorrow.
      */
     fun syncChecklistItem(item: ChecklistItem) {
         val preNotifCode = requestCodeFor("chk_pre_${item.id}")
         val exactCode = requestCodeFor("chk_exact_${item.id}")
         val time = item.reminderTime?.takeIf { DateHelpers.isValidTime24(it) }
 
-        if (item.completed || time == null) {
+        if ((!item.dailyTask && item.completed) || time == null) {
             cancel(preNotifCode)
             cancel(exactCode)
             return
         }
 
         val now = Calendar.getInstance()
-        val exactMillis = TriggerMath.taskAlarmMillis(item.dueDate, time, now)
-        val preMillis = exactMillis - TriggerMath.TEN_MINUTES_MILLIS
+        val todayIso = DateHelpers.formatIso(now)
+        val exactMillis = if (item.dailyTask) {
+            val skipToday = item.pausedForDate(todayIso) || item.effectiveCompleted(todayIso)
+            TriggerMath.nextDailyOccurrenceMillis(time, now, skipToday)
+        } else {
+            TriggerMath.taskAlarmMillis(item.dueDate, time, now)
+        }
+        val leadMin = item.notifyMinutesBefore.toInt().coerceIn(0, 1440)
+        val preMillis = TriggerMath.advanceNotificationMillis(exactMillis, leadMin)
         val displayTime = DateHelpers.formatTime12(time)
 
-        if (item.notifyTenMinBefore && preMillis > now.timeInMillis) {
+        if (item.notifyTenMinBefore && leadMin > 0 && preMillis > now.timeInMillis) {
+            val leadLabel = DateHelpers.formatLeadTime(leadMin, compact = true).removePrefix("-")
             schedule(
                 requestCode = preNotifCode,
                 triggerAtMillis = preMillis,
-                title = "In 10 minutes · ${item.title}",
-                body = "Task scheduled for $displayTime",
+                title = "In $leadLabel · ${item.title}",
+                body = if (item.dailyTask) "Daily task scheduled for $displayTime" else "Task scheduled for $displayTime",
                 isAlarm = false,
                 channelId = NotificationConstants.CHANNEL_REMINDERS,
-                vibrate = true
+                vibrate = true,
+                taskType = NotificationConstants.TASK_TYPE_CHECKLIST,
+                itemId = item.id,
+                userId = item.userId,
+                isDaily = item.dailyTask
             )
         } else {
             cancel(preNotifCode)
         }
 
         if (exactMillis > now.timeInMillis) {
+            val body = when {
+                item.dailyTask && item.alarmEnabled -> "Daily alarm · $displayTime"
+                item.dailyTask -> "Daily task · $displayTime"
+                item.alarmEnabled -> "Checklist alarm · $displayTime"
+                else -> "Time for your task · $displayTime"
+            }
             schedule(
                 requestCode = exactCode,
                 triggerAtMillis = exactMillis,
                 title = item.title,
-                body = if (item.alarmEnabled) "Checklist alarm · $displayTime" else "Time for your task · $displayTime",
+                body = body,
                 isAlarm = item.alarmEnabled,
                 channelId = if (item.alarmEnabled) NotificationConstants.CHANNEL_ALARMS else NotificationConstants.CHANNEL_REMINDERS,
-                vibrate = true
+                vibrate = true,
+                taskType = NotificationConstants.TASK_TYPE_CHECKLIST,
+                itemId = item.id,
+                userId = item.userId,
+                isDaily = item.dailyTask
             )
         } else {
             cancel(exactCode)
@@ -479,8 +754,10 @@ class AlarmScheduler(context: Context) {
     }
 
     fun syncAlarm(alarm: Alarm) {
+        val preCode = requestCodeFor("alm_pre_${alarm.id}")
         val requestCode = requestCodeFor("alm_${alarm.id}")
         if (!alarm.active) {
+            cancel(preCode)
             cancel(requestCode)
             return
         }
@@ -491,6 +768,27 @@ class AlarmScheduler(context: Context) {
         )
         val title = alarm.label.ifBlank { "My Days Alarm" }
         val timeText = DateHelpers.formatTime12(alarm.hour.toInt(), alarm.minute.toInt())
+        val leadMin = alarm.notifyMinutesBefore.toInt().coerceIn(0, 1440)
+        if (leadMin > 0) {
+            val preMillis = TriggerMath.advanceNotificationMillis(triggerMillis, leadMin)
+            if (preMillis > System.currentTimeMillis()) {
+                val leadLabel = DateHelpers.formatLeadTime(leadMin, compact = true).removePrefix("-")
+                schedule(
+                    requestCode = preCode,
+                    triggerAtMillis = preMillis,
+                    title = "In $leadLabel · $title",
+                    body = "Alarm scheduled for $timeText",
+                    isAlarm = false,
+                    channelId = NotificationConstants.CHANNEL_REMINDERS,
+                    vibrate = alarm.vibrate
+                )
+            } else {
+                cancel(preCode)
+            }
+        } else {
+            cancel(preCode)
+        }
+
         val chimeNote = if (alarm.gentleChime) "Gentle chime · $timeText" else timeText
         schedule(
             requestCode = requestCode,
@@ -504,10 +802,11 @@ class AlarmScheduler(context: Context) {
     }
 
     fun cancelAlarm(alarmId: String) {
+        cancel(requestCodeFor("alm_pre_$alarmId"))
         cancel(requestCodeFor("alm_$alarmId"))
     }
 
-    /** Schedules birthday alerts 2 days before and on the birthday at [Birthday.notifyHour]:[Birthday.notifyMinute]. */
+    /** Schedules birthday alerts [Birthday.notifyDaysBefore] days before and on the birthday at [Birthday.notifyHour]:[Birthday.notifyMinute]. */
     fun syncBirthday(birthday: Birthday) {
         val twoDayCode = requestCodeFor("bday_2d_${birthday.id}")
         val dayCode = requestCodeFor("bday_day_${birthday.id}")
@@ -515,17 +814,19 @@ class AlarmScheduler(context: Context) {
         val day = birthday.birthDay.toInt()
         val hour = birthday.notifyHour.toInt()
         val minute = birthday.notifyMinute.toInt()
+        val daysBefore = birthday.notifyDaysBefore.toInt().coerceIn(0, 30)
         val now = Calendar.getInstance()
         val dateText = DateHelpers.displayMonthDay(month, day)
         val age = TriggerMath.turningAge(month, day, birthday.birthYear?.toInt(), now)
         val ageSuffix = age?.let { " (turning $it)" }.orEmpty()
 
-        if (birthday.notifyTwoDaysBefore) {
-            val trigger2d = TriggerMath.birthdayTwoDaysBeforeMillis(month, day, hour, minute, now)
+        if (birthday.notifyTwoDaysBefore && daysBefore > 0) {
+            val triggerAdvance = TriggerMath.birthdayDaysBeforeMillis(month, day, daysBefore, hour, minute, now)
+            val daysLabel = if (daysBefore == 1) "1 day" else "$daysBefore days"
             schedule(
                 requestCode = twoDayCode,
-                triggerAtMillis = trigger2d,
-                title = "Birthday in 2 days · ${birthday.personName}",
+                triggerAtMillis = triggerAdvance,
+                title = "Birthday in $daysLabel · ${birthday.personName}",
                 body = "${birthday.personName}'s birthday is on $dateText$ageSuffix.",
                 isAlarm = false,
                 channelId = NotificationConstants.CHANNEL_BIRTHDAYS,
@@ -556,16 +857,29 @@ class AlarmScheduler(context: Context) {
         cancel(requestCodeFor("bday_day_$birthdayId"))
     }
 
-    fun scheduleSnooze(title: String, body: String, baseNotifId: Int) {
+    fun scheduleSnooze(
+        title: String,
+        body: String,
+        baseNotifId: Int,
+        taskType: String? = null,
+        itemId: String? = null,
+        userId: String? = null,
+        isDaily: Boolean = false
+    ) {
         val triggerMillis = System.currentTimeMillis() + 5L * 60L * 1000L
+        val cleanBody = if (body.endsWith("(snoozed)")) body else "$body (snoozed)"
         schedule(
             requestCode = baseNotifId,
             triggerAtMillis = triggerMillis,
             title = title,
-            body = "$body (snoozed)",
+            body = cleanBody,
             isAlarm = true,
             channelId = NotificationConstants.CHANNEL_ALARMS,
-            vibrate = true
+            vibrate = true,
+            taskType = taskType,
+            itemId = itemId,
+            userId = userId,
+            isDaily = isDaily
         )
     }
 
@@ -576,10 +890,25 @@ class AlarmScheduler(context: Context) {
         body: String,
         isAlarm: Boolean,
         channelId: String,
-        vibrate: Boolean
+        vibrate: Boolean,
+        taskType: String? = null,
+        itemId: String? = null,
+        userId: String? = null,
+        isDaily: Boolean = false
     ) {
         val manager = alarmManager ?: return
-        val pending = buildPendingIntent(requestCode, title, body, isAlarm, channelId, vibrate)
+        val pending = buildPendingIntent(
+            requestCode = requestCode,
+            title = title,
+            body = body,
+            isAlarm = isAlarm,
+            channelId = channelId,
+            vibrate = vibrate,
+            taskType = taskType,
+            itemId = itemId,
+            userId = userId,
+            isDaily = isDaily
+        )
         try {
             if (isAlarm && NotificationHelper.canScheduleExactAlarms(appContext)) {
                 val showIntent = PendingIntent.getActivity(
@@ -622,7 +951,11 @@ class AlarmScheduler(context: Context) {
         body: String,
         isAlarm: Boolean,
         channelId: String,
-        vibrate: Boolean
+        vibrate: Boolean,
+        taskType: String? = null,
+        itemId: String? = null,
+        userId: String? = null,
+        isDaily: Boolean = false
     ): PendingIntent {
         val intent = Intent(appContext, ReminderReceiver::class.java).apply {
             putExtra(NotificationConstants.EXTRA_TITLE, title)
@@ -631,6 +964,10 @@ class AlarmScheduler(context: Context) {
             putExtra(NotificationConstants.EXTRA_CHANNEL, channelId)
             putExtra(NotificationConstants.EXTRA_VIBRATE, vibrate)
             putExtra(NotificationConstants.EXTRA_NOTIF_ID, requestCode)
+            putExtra(NotificationConstants.EXTRA_TASK_TYPE, taskType)
+            putExtra(NotificationConstants.EXTRA_ITEM_ID, itemId)
+            putExtra(NotificationConstants.EXTRA_USER_ID, userId)
+            putExtra(NotificationConstants.EXTRA_IS_DAILY, isDaily)
         }
         return PendingIntent.getBroadcast(
             appContext,

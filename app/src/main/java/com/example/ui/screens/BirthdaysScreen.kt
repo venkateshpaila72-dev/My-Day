@@ -201,9 +201,10 @@ private fun BirthdayCard(
     }
     val dateText = DateHelpers.displayMonthDay(birthday.birthMonth.toInt(), birthday.birthDay.toInt())
     val timeText = DateHelpers.formatTime12(birthday.notifyHour.toInt(), birthday.notifyMinute.toInt())
+    val daysBefore = birthday.notifyDaysBefore.toInt().coerceIn(0, 30)
     val scheduleText = when {
-        birthday.notifyTwoDaysBefore && birthday.notifyOnDay -> "2d before & day · $timeText"
-        birthday.notifyTwoDaysBefore -> "2d before · $timeText"
+        birthday.notifyTwoDaysBefore && daysBefore > 0 && birthday.notifyOnDay -> "${daysBefore}d before & day · $timeText"
+        birthday.notifyTwoDaysBefore && daysBefore > 0 -> "${daysBefore}d before · $timeText"
         birthday.notifyOnDay -> "On day · $timeText"
         else -> "Alerts muted"
     }

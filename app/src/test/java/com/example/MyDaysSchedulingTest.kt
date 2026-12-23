@@ -2,8 +2,10 @@ package com.example
 
 import com.example.data.ChecklistItem
 import com.example.data.ChecklistPriority
+import com.example.data.DateHelpers
 import com.example.data.TriggerMath
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,8 +40,9 @@ class MyDaysSchedulingTest {
             completed = false
         )
 
-        val alarmMillis = TriggerMath.taskAlarmMillis(task.dueDate, task.reminderTime!!, now)
-        val preAlertMillis = TriggerMath.taskTenMinBeforeMillis(task.dueDate, task.reminderTime!!, now)
+        val time = requireNotNull(task.reminderTime)
+        val alarmMillis = TriggerMath.taskAlarmMillis(task.dueDate, time, now)
+        val preAlertMillis = TriggerMath.taskTenMinBeforeMillis(task.dueDate, time, now)
 
         assertEquals(60_000L, alarmMillis - now.timeInMillis)
         assertEquals(TriggerMath.TEN_MINUTES_MILLIS, alarmMillis - preAlertMillis)
@@ -131,5 +134,67 @@ class MyDaysSchedulingTest {
         assertEquals(31, TriggerMath.turningAge(12, 25, 1995, now))
         assertEquals(32, TriggerMath.turningAge(12, 21, 1995, now))
         assertNull(TriggerMath.turningAge(12, 25, null, now))
+    }
+
+    @Test
+    fun testDailyTask_nextOccurrence_skipTodayAndPassedTime() {
+        val morning = cal(2026, 12, 23, 6, 30)
+
+        // Future time today schedules today
+        val todayCal = Calendar.getInstance().apply {
+            timeInMillis = TriggerMath.nextDailyOccurrenceMillis("08:00", morning, skipToday = false)
+        }
+        assertEquals(23, todayCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(8, todayCal.get(Calendar.HOUR_OF_DAY))
+
+        // skipToday = true pushes to tomorrow even though 08:00 is in the future
+        val pausedCal = Calendar.getInstance().apply {
+            timeInMillis = TriggerMath.nextDailyOccurrenceMillis("08:00", morning, skipToday = true)
+        }
+        assertEquals(24, pausedCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(8, pausedCal.get(Calendar.HOUR_OF_DAY))
+
+        // Passed time today rolls to tomorrow
+        val evening = cal(2026, 12, 23, 18, 0)
+        val nextCal = Calendar.getInstance().apply {
+            timeInMillis = TriggerMath.nextDailyOccurrenceMillis("08:00", evening, skipToday = false)
+        }
+        assertEquals(24, nextCal.get(Calendar.DAY_OF_MONTH))
+    }
+
+    @Test
+    fun testCustomAdvanceNotificationAndBirthdayDaysBefore() {
+        val now = cal(2026, 5, 1, 9, 0)
+        val target = cal(2026, 5, 1, 10, 0).timeInMillis
+        val pre25 = TriggerMath.advanceNotificationMillis(target, 25)
+        assertEquals(25L * 60_000L, target - pre25)
+
+        val threeDaysBefore = Calendar.getInstance().apply {
+            timeInMillis = TriggerMath.birthdayDaysBeforeMillis(5, 14, 3, 7, 30, now)
+        }
+        assertEquals(Calendar.MAY, threeDaysBefore.get(Calendar.MONTH))
+        assertEquals(11, threeDaysBefore.get(Calendar.DAY_OF_MONTH))
+        assertEquals(7, threeDaysBefore.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, threeDaysBefore.get(Calendar.MINUTE))
+
+        assertEquals("-15m", DateHelpers.formatLeadTime(15, compact = true))
+        assertEquals("1 hr before", DateHelpers.formatLeadTime(60))
+        assertEquals("At scheduled time", DateHelpers.formatLeadTime(0))
+    }
+
+    @Test
+    fun testDailyTask_effectiveCompletedAndPausedForDate() {
+        val item = ChecklistItem(
+            id = "d1",
+            title = "Hydrate",
+            dailyTask = true,
+            pausedDate = "2026-12-23",
+            lastCompletedDate = "2026-12-22",
+            completed = false
+        )
+        assertTrue(item.effectiveCompleted("2026-12-22"))
+        assertFalse(item.effectiveCompleted("2026-12-23"))
+        assertTrue(item.pausedForDate("2026-12-23"))
+        assertFalse(item.pausedForDate("2026-12-24"))
     }
 }

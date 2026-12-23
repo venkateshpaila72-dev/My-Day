@@ -37,8 +37,51 @@ class MyDaysRepository(
         return uid
     }
 
+    private fun userDocument(uid: String) =
+        db.collection("users").document(uid)
+
+    suspend fun ensureUserProfile(
+        userId: String,
+        displayName: String,
+        email: String
+    ): Result<Unit> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanName = displayName.trim().take(120)
+            val cleanEmail = email.trim().take(160)
+            val docRef = userDocument(uid)
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to cleanName,
+                        "email" to cleanEmail,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "displayName" to cleanName,
+                        "email" to cleanEmail,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun remindersCollection(uid: String) =
-        db.collection("users").document(uid).collection("reminders")
+        userDocument(uid).collection("reminders")
 
     private fun alarmsCollection(uid: String) =
         db.collection("users").document(uid).collection("alarms")
@@ -152,6 +195,7 @@ class MyDaysRepository(
         notes: String,
         category: ReminderCategory,
         notificationEnabled: Boolean,
+        notifyMinutesBefore: Int = 10,
         completed: Boolean = false
     ): Result<String> {
         var docPath = "users/$userId/reminders"
@@ -159,6 +203,7 @@ class MyDaysRepository(
             val uid = requireUserId(userId)
             val cleanTitle = title.trim()
             val cleanNotes = notes.trim()
+            val cleanLead = notifyMinutesBefore.coerceIn(0, 1440).toLong()
             require(cleanTitle.length in 1..120) { "Title must be between 1 and 120 characters." }
             require(DateHelpers.isValidIsoDate(date)) { "Choose a valid date." }
             require(DateHelpers.isValidTime24(time)) { "Choose a valid time." }
@@ -175,6 +220,7 @@ class MyDaysRepository(
                     "notes" to cleanNotes,
                     "category" to category.name,
                     "notificationEnabled" to notificationEnabled,
+                    "notifyMinutesBefore" to cleanLead,
                     "completed" to completed,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -192,6 +238,7 @@ class MyDaysRepository(
                         "notes" to cleanNotes,
                         "category" to category.name,
                         "notificationEnabled" to notificationEnabled,
+                        "notifyMinutesBefore" to cleanLead,
                         "completed" to completed,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -257,13 +304,15 @@ class MyDaysRepository(
         repeatDays: List<Int>,
         active: Boolean,
         gentleChime: Boolean,
-        vibrate: Boolean
+        vibrate: Boolean,
+        notifyMinutesBefore: Int = 10
     ): Result<String> {
         var docPath = "users/$userId/alarms"
         return try {
             val uid = requireUserId(userId)
             val cleanLabel = label.trim()
             val cleanDays = repeatDays.filter { it in 1..7 }.distinct().sorted().map { it.toLong() }
+            val cleanLead = notifyMinutesBefore.coerceIn(0, 1440).toLong()
             require(cleanLabel.length <= 80) { "Label must be 80 characters or fewer." }
             require(hour in 0..23) { "Hour must be between 0 and 23." }
             require(minute in 0..59) { "Minute must be between 0 and 59." }
@@ -281,6 +330,7 @@ class MyDaysRepository(
                     "active" to active,
                     "gentleChime" to gentleChime,
                     "vibrate" to vibrate,
+                    "notifyMinutesBefore" to cleanLead,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -298,6 +348,7 @@ class MyDaysRepository(
                         "active" to active,
                         "gentleChime" to gentleChime,
                         "vibrate" to vibrate,
+                        "notifyMinutesBefore" to cleanLead,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -361,6 +412,10 @@ class MyDaysRepository(
         dueDate: String?,
         reminderTime: String?,
         notifyTenMinBefore: Boolean,
+        notifyMinutesBefore: Int = 10,
+        dailyTask: Boolean = false,
+        pausedDate: String? = null,
+        lastCompletedDate: String? = null,
         alarmEnabled: Boolean,
         completed: Boolean = false
     ): Result<String> {
@@ -368,11 +423,16 @@ class MyDaysRepository(
         return try {
             val uid = requireUserId(userId)
             val cleanTitle = title.trim()
-            val cleanDue = dueDate?.trim()?.takeIf { it.isNotEmpty() }
+            val cleanDue = if (dailyTask) null else dueDate?.trim()?.takeIf { it.isNotEmpty() }
             val cleanTime = reminderTime?.trim()?.takeIf { it.isNotEmpty() }
+            val cleanLead = notifyMinutesBefore.coerceIn(0, 1440).toLong()
+            val cleanPaused = if (dailyTask) pausedDate?.trim()?.takeIf { it.isNotEmpty() } else null
+            val cleanLastDone = if (dailyTask) lastCompletedDate?.trim()?.takeIf { it.isNotEmpty() } else null
             require(cleanTitle.length in 1..160) { "Task must be between 1 and 160 characters." }
             if (cleanDue != null) require(DateHelpers.isValidIsoDate(cleanDue)) { "Invalid due date." }
             if (cleanTime != null) require(DateHelpers.isValidTime24(cleanTime)) { "Invalid reminder time." }
+            if (cleanPaused != null) require(DateHelpers.isValidIsoDate(cleanPaused)) { "Invalid paused date." }
+            if (cleanLastDone != null) require(DateHelpers.isValidIsoDate(cleanLastDone)) { "Invalid completed date." }
 
             if (existingId.isNullOrBlank()) {
                 val docRef = checklistCollection(uid).document()
@@ -383,9 +443,13 @@ class MyDaysRepository(
                     "priority" to priority.name,
                     "dueDate" to cleanDue,
                     "reminderTime" to cleanTime,
-                    "notifyTenMinBefore" to notifyTenMinBefore,
+                    "notifyTenMinBefore" to (notifyTenMinBefore && cleanLead > 0L),
+                    "notifyMinutesBefore" to cleanLead,
+                    "dailyTask" to dailyTask,
+                    "pausedDate" to cleanPaused,
+                    "lastCompletedDate" to cleanLastDone,
                     "alarmEnabled" to alarmEnabled,
-                    "completed" to completed,
+                    "completed" to (if (dailyTask) false else completed),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
@@ -399,9 +463,13 @@ class MyDaysRepository(
                     "priority" to priority.name,
                     "dueDate" to (cleanDue ?: FieldValue.delete()),
                     "reminderTime" to (cleanTime ?: FieldValue.delete()),
-                    "notifyTenMinBefore" to notifyTenMinBefore,
+                    "notifyTenMinBefore" to (notifyTenMinBefore && cleanLead > 0L),
+                    "notifyMinutesBefore" to cleanLead,
+                    "dailyTask" to dailyTask,
+                    "pausedDate" to (cleanPaused ?: FieldValue.delete()),
+                    "lastCompletedDate" to (cleanLastDone ?: FieldValue.delete()),
                     "alarmEnabled" to alarmEnabled,
-                    "completed" to completed,
+                    "completed" to (if (dailyTask) false else completed),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.update(updates).await()
@@ -412,6 +480,52 @@ class MyDaysRepository(
         } catch (e: Exception) {
             val op = if (existingId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE
             handleFirestoreError(e, op, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setDailyTaskPausedDate(userId: String, itemId: String, pausedDate: String?): Result<Unit> {
+        var docPath = "users/$userId/checklist/$itemId"
+        return try {
+            val uid = requireUserId(userId)
+            require(itemId.isNotBlank()) { "Item ID cannot be blank." }
+            if (pausedDate != null) require(DateHelpers.isValidIsoDate(pausedDate)) { "Invalid date." }
+            val docRef = checklistCollection(uid).document(itemId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "pausedDate" to (pausedDate ?: FieldValue.delete()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markDailyTaskCompletedDate(userId: String, itemId: String, completedDate: String?): Result<Unit> {
+        var docPath = "users/$userId/checklist/$itemId"
+        return try {
+            val uid = requireUserId(userId)
+            require(itemId.isNotBlank()) { "Item ID cannot be blank." }
+            if (completedDate != null) require(DateHelpers.isValidIsoDate(completedDate)) { "Invalid date." }
+            val docRef = checklistCollection(uid).document(itemId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "lastCompletedDate" to (completedDate ?: FieldValue.delete()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -469,6 +583,7 @@ class MyDaysRepository(
         notifyHour: Int,
         notifyMinute: Int,
         notifyTwoDaysBefore: Boolean,
+        notifyDaysBefore: Int = 2,
         notifyOnDay: Boolean
     ): Result<String> {
         var docPath = "users/$userId/birthdays"
@@ -478,6 +593,7 @@ class MyDaysRepository(
             val cleanRel = relationship.trim()
             val cleanNotes = notes.trim()
             val cleanYear = birthYear?.takeIf { it in 1900..2100 }
+            val cleanDaysBefore = notifyDaysBefore.coerceIn(0, 30).toLong()
             require(cleanName.length in 1..100) { "Name must be between 1 and 100 characters." }
             require(birthMonth in 1..12) { "Month must be 1–12." }
             require(birthDay in 1..31) { "Day must be 1–31." }
@@ -500,6 +616,7 @@ class MyDaysRepository(
                     "notifyHour" to notifyHour.toLong(),
                     "notifyMinute" to notifyMinute.toLong(),
                     "notifyTwoDaysBefore" to notifyTwoDaysBefore,
+                    "notifyDaysBefore" to cleanDaysBefore,
                     "notifyOnDay" to notifyOnDay,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -519,6 +636,7 @@ class MyDaysRepository(
                     "notifyHour" to notifyHour.toLong(),
                     "notifyMinute" to notifyMinute.toLong(),
                     "notifyTwoDaysBefore" to notifyTwoDaysBefore,
+                    "notifyDaysBefore" to cleanDaysBefore,
                     "notifyOnDay" to notifyOnDay,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
